@@ -14,7 +14,9 @@ import {
   archiveInventoryItem,
   archiveInventoryLocation,
   checkoutInventory,
+  getInventoryPhotoKey,
   listInventory,
+  replaceInventoryPhoto,
   returnInventoryLoan,
   saveInventoryItem,
   saveInventoryLocation,
@@ -26,7 +28,7 @@ describe.skipIf(!testUrl)('inventory with a real database', () => {
   const fixture = randomUUID();
   const locationIds: number[] = [];
   let borrowerId: number;
-  let itemId: number | undefined;
+  const itemIds: number[] = [];
 
   beforeAll(async () => {
     if (!testUrl) throw new Error('Missing inventory test database.');
@@ -66,11 +68,13 @@ describe.skipIf(!testUrl)('inventory with a real database', () => {
           .delete(inventoryLoans)
           .where(eq(inventoryLoans.borrowerId, borrowerId));
       }
-      if (itemId) {
+      if (itemIds.length) {
         await tx
           .delete(inventoryStocks)
-          .where(eq(inventoryStocks.itemId, itemId));
-        await tx.delete(inventoryItems).where(eq(inventoryItems.id, itemId));
+          .where(inArray(inventoryStocks.itemId, itemIds));
+        await tx
+          .delete(inventoryItems)
+          .where(inArray(inventoryItems.id, itemIds));
       }
       if (locationIds.length) {
         await tx
@@ -95,7 +99,8 @@ describe.skipIf(!testUrl)('inventory with a real database', () => {
       ],
     };
     const item = await saveInventoryItem(input);
-    itemId = item.id;
+    const itemId = item.id;
+    itemIds.push(itemId);
 
     const checkout = {
       locationId: janis.id,
@@ -176,5 +181,43 @@ describe.skipIf(!testUrl)('inventory with a real database', () => {
       id: retry.id,
       created: false,
     });
+  });
+
+  it('only applies the first photo write for a revision', async () => {
+    const location = await saveInventoryLocation({
+      name: `Fototest ${fixture}`,
+    });
+    locationIds.push(location.id);
+    const { id, revision } = await saveInventoryItem({
+      name: 'Foto-Test',
+      categoryIds: [],
+      stock: [{ locationId: location.id, quantity: 1 }],
+    });
+    itemIds.push(id);
+
+    const photos = ['first', 'second'].map(name => ({
+      photoKey: `inventory/${name}.webp`,
+      photoUrl: `/api/upload/inventory/${id}/photo`,
+    }));
+    const writes = await Promise.allSettled(
+      photos.map(photo => replaceInventoryPhoto(id, revision, photo)),
+    );
+    const winner = writes.findIndex(write => write.status === 'fulfilled');
+    expect(writes.filter(write => write.status === 'fulfilled')).toHaveLength(
+      1,
+    );
+    expect(writes.find(write => write.status === 'rejected')).toMatchObject({
+      reason: { code: 'CONFLICT' },
+    });
+    await expect(
+      replaceInventoryPhoto(id, revision, null),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(getInventoryPhotoKey(id)).resolves.toBe(
+      photos[winner].photoKey,
+    );
+    await expect(replaceInventoryPhoto(id, revision + 1, null)).resolves.toBe(
+      photos[winner].photoKey,
+    );
+    await expect(getInventoryPhotoKey(id)).resolves.toBeNull();
   });
 });

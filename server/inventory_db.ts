@@ -354,6 +354,7 @@ export async function saveInventoryItem(input: {
         condition: input.condition ?? null,
       };
       let itemId = input.id;
+      let revision = 1;
       if (itemId) {
         const item = await getActiveItem(tx, itemId);
         assertItemRevision(item.revision, input.revision);
@@ -369,9 +370,10 @@ export async function saveInventoryItem(input: {
           conflict('Ausgeliehene Stücke müssen zuerst zurückgebracht werden.');
         }
 
+        revision = item.revision + 1;
         await tx
           .update(inventoryItems)
-          .set({ ...values, revision: item.revision + 1 })
+          .set({ ...values, revision })
           .where(eq(inventoryItems.id, itemId));
         await tx
           .delete(inventoryItemCategories)
@@ -380,7 +382,9 @@ export async function saveInventoryItem(input: {
           .delete(inventoryStocks)
           .where(eq(inventoryStocks.itemId, itemId));
       } else {
-        const [result] = await tx.insert(inventoryItems).values(values);
+        const [result] = await tx
+          .insert(inventoryItems)
+          .values({ ...values, revision });
         itemId = Number(result.insertId);
       }
 
@@ -395,7 +399,7 @@ export async function saveInventoryItem(input: {
             input.categoryIds.map(categoryId => ({ categoryId, itemId: id })),
           );
       }
-      return { id };
+      return { id, revision };
     },
     { isolationLevel: 'read committed' },
   );
@@ -554,14 +558,21 @@ export async function returnInventoryLoan(id: number, returnedBy: number) {
 
 export async function replaceInventoryPhoto(
   id: number,
+  revision: number,
   photo: { photoUrl: string; photoKey: string } | null,
 ) {
   const db = await requireDb();
   return db.transaction(async tx => {
     const item = await getActiveItem(tx, id);
+    assertItemRevision(item.revision, revision);
+    if (!photo && !item.photoKey) return null;
+
     await tx
       .update(inventoryItems)
-      .set(photo ?? { photoUrl: null, photoKey: null })
+      .set({
+        ...(photo ?? { photoUrl: null, photoKey: null }),
+        revision: item.revision + 1,
+      })
       .where(eq(inventoryItems.id, id));
     return item.photoKey;
   });

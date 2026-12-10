@@ -51,7 +51,9 @@ describe('inventory', () => {
     await expect(caller('user').returnLoan({ id: 1 })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
-    await expect(caller('user').removePhoto({ id: 1 })).rejects.toMatchObject({
+    await expect(
+      caller('user').removePhoto({ id: 1, revision: 1 }),
+    ).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
   });

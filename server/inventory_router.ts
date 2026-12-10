@@ -28,6 +28,7 @@ const manageInventory = protectedProcedure.use(async ({ ctx, next }) => {
 
 const id = z.number().int().positive().max(2_147_483_647);
 const byId = z.object({ id });
+const versionedItem = byId.extend({ revision: id });
 const name = z.string().trim().min(1, 'Gib einen Namen ein.').max(120);
 const notes = z.string().trim().max(2000).nullable().optional();
 const quantity = z.number().int().min(1).max(999_999);
@@ -130,7 +131,7 @@ export const inventoryRouter = router({
       return item;
     }),
   archiveItem: manageInventory
-    .input(byId.extend({ revision: id }))
+    .input(versionedItem)
     .mutation(async ({ input, ctx }) => {
       const oldKey = await archiveInventoryItem(input.id, input.revision);
       if (oldKey) await storageDeletePrivate(oldKey);
@@ -156,11 +157,17 @@ export const inventoryRouter = router({
     const changed = await returnInventoryLoan(input.id, ctx.user.id);
     if (changed) await audit(ctx.user, 'return', input.id);
   }),
-  removePhoto: manageInventory.input(byId).mutation(async ({ input, ctx }) => {
-    const oldKey = await replaceInventoryPhoto(input.id, null);
-    if (oldKey) {
-      await storageDeletePrivate(oldKey);
-      await audit(ctx.user, 'remove_photo', input.id);
-    }
-  }),
+  removePhoto: manageInventory
+    .input(versionedItem)
+    .mutation(async ({ input, ctx }) => {
+      const oldKey = await replaceInventoryPhoto(
+        input.id,
+        input.revision,
+        null,
+      );
+      if (oldKey) {
+        await storageDeletePrivate(oldKey);
+        await audit(ctx.user, 'remove_photo', input.id);
+      }
+    }),
 });

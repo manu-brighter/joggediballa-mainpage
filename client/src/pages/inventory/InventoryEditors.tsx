@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { Archive, MapPin, Pencil, Plus, Tags, X } from 'lucide-react';
+import { TRPCClientError } from '@trpc/client';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -41,17 +42,24 @@ const stockColumns =
 const destructiveIconButton =
   'text-destructive hover:bg-destructive/10 hover:text-destructive focus-visible:ring-destructive/30 dark:hover:bg-destructive/20';
 
-async function uploadPhoto(id: number, file: File) {
+class InventoryPhotoConflict extends Error {}
+
+async function uploadPhoto(id: number, revision: number, file: File) {
   const body = new FormData();
   body.append('file', file);
-  const response = await fetch(`/api/upload/inventory/${id}/photo`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    body,
-  });
+  const response = await fetch(
+    `/api/upload/inventory/${id}/photo?revision=${revision}`,
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+      body,
+    },
+  );
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-    throw new Error(data?.error ?? 'Das Foto konnte nicht hochgeladen werden.');
+    const message = data?.error ?? 'Das Foto konnte nicht hochgeladen werden.';
+    if (response.status === 409) throw new InventoryPhotoConflict(message);
+    throw new Error(message);
   }
 }
 
@@ -75,7 +83,9 @@ export function ItemEditor({
   const [categoryIds, setCategoryIds] = useState(item?.categoryIds ?? []);
   const [photoChange, setPhotoChange] = useState<PhotoChange>({ kind: 'keep' });
   const [photoError, setPhotoError] = useState<string>();
-  const [savedItemId, setSavedItemId] = useState<number>();
+  const [savedItem, setSavedItem] =
+    useState<Pick<InventoryItem, 'id' | 'revision'>>();
+  const [photoConflict, setPhotoConflict] = useState(false);
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
   const [stock, setStock] = useState<StockLine[]>(
@@ -114,15 +124,15 @@ export function ItemEditor({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!name.trim() || saving.current) return;
+    if (!name.trim() || saving.current || photoConflict) return;
 
     saving.current = true;
     setPending(true);
     setPhotoError(undefined);
-    let id = savedItemId;
+    let saved = savedItem;
     try {
-      if (id === undefined) {
-        const saved = await save.mutateAsync({
+      if (!saved) {
+        saved = await save.mutateAsync({
           id: item?.id,
           revision: item?.revision,
           name: name.trim(),
@@ -134,17 +144,16 @@ export function ItemEditor({
             quantity: Number(quantity),
           })),
         });
-        id = saved.id;
       }
 
       if (photoChange.kind === 'replace') {
-        await uploadPhoto(id, photoChange.file);
+        await uploadPhoto(saved.id, saved.revision, photoChange.file);
       } else if (photoChange.kind === 'remove') {
-        await removePhoto.mutateAsync({ id });
+        await removePhoto.mutateAsync(saved);
       }
 
       toast.success(
-        savedItemId
+        savedItem
           ? photoChange.kind === 'remove'
             ? 'Foto entfernt'
             : 'Foto gespeichert'
@@ -154,8 +163,13 @@ export function ItemEditor({
       );
       onClose();
     } catch (error) {
-      if (id !== undefined) {
-        setSavedItemId(id);
+      if (saved) {
+        setSavedItem(saved);
+        setPhotoConflict(
+          error instanceof InventoryPhotoConflict ||
+            (error instanceof TRPCClientError &&
+              error.data?.code === 'CONFLICT'),
+        );
         const message =
           error instanceof Error
             ? error.message
@@ -163,7 +177,7 @@ export function ItemEditor({
         setPhotoError(`Gegenstand gespeichert. ${message}`);
       }
     } finally {
-      if (id !== undefined) void utils.inventory.list.invalidate();
+      if (saved) void utils.inventory.list.invalidate();
       saving.current = false;
       setPending(false);
     }
@@ -178,7 +192,7 @@ export function ItemEditor({
     >
       <form className="space-y-5" onSubmit={submit}>
         <fieldset
-          disabled={pending || savedItemId !== undefined}
+          disabled={pending || savedItem !== undefined}
           className="min-w-0 space-y-5"
         >
           <div className="grid items-start gap-4 sm:grid-cols-2">
@@ -371,7 +385,7 @@ export function ItemEditor({
             setPhotoError(undefined);
           }}
           error={photoError}
-          disabled={pending}
+          disabled={pending || photoConflict}
         />
 
         <InventoryFormError message={save.error?.message} />
@@ -382,19 +396,20 @@ export function ItemEditor({
             onClick={onClose}
             disabled={pending}
           >
-            {savedItemId ? 'Schliessen' : 'Abbrechen'}
+            {savedItem ? 'Schliessen' : 'Abbrechen'}
           </Button>
           <Button
             type="submit"
             disabled={
               pending ||
               !name.trim() ||
-              (savedItemId !== undefined && photoChange.kind === 'keep')
+              photoConflict ||
+              (savedItem !== undefined && photoChange.kind === 'keep')
             }
           >
             {pending
               ? 'Wird gespeichert …'
-              : savedItemId
+              : savedItem
                 ? 'Foto erneut speichern'
                 : item
                   ? 'Änderungen speichern'
