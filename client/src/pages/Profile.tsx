@@ -8,13 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { DateInput } from '@/components/ui/date-time-input';
 import { Textarea } from '@/components/ui/textarea';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
@@ -45,7 +39,7 @@ import {
 } from 'lucide-react';
 import { Spinner } from '@/components/ui/spinner';
 import { useLocation } from 'wouter';
-import { getLoginUrl } from '@/const';
+import { SignInRequired } from '@/components/AccessState';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
 import { parseErrorMessage } from '@/lib/errorMessages';
@@ -353,23 +347,8 @@ export default function Profile() {
 
   if (!isAuthenticated || !user) {
     return (
-      <div className="min-h-[60vh] flex items-center justify-center">
-        <Card className="max-w-md w-full mx-4">
-          <CardHeader className="text-center">
-            <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center mx-auto mb-4">
-              <User className="h-8 w-8 text-muted-foreground" />
-            </div>
-            <CardTitle>Anmeldung erforderlich</CardTitle>
-            <CardDescription>
-              Bitte melde dich an, um dein Profil zu sehen.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <a href={getLoginUrl()}>
-              <Button className="w-full">Jetzt anmelden</Button>
-            </a>
-          </CardContent>
-        </Card>
+      <div className="container">
+        <SignInRequired description="Melde dich an, um dein Profil zu sehen." />
       </div>
     );
   }

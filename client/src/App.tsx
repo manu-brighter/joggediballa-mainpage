@@ -35,6 +35,7 @@ const UserManagement = lazy(() => import('./pages/admin/UserManagement'));
 const ActivityLog = lazy(() => import('./pages/admin/ActivityLog'));
 const Goennermitglieder = lazy(() => import('./pages/Goennermitglieder'));
 const Attendance = lazy(() => import('./pages/Attendance'));
+const Inventory = lazy(() => import('./pages/Inventory'));
 const AttendanceStatistics = lazy(() => import('./pages/AttendanceStatistics'));
 const Profile = lazy(() => import('./pages/Profile'));
 const Dienstleistungen = lazy(() => import('./pages/Dienstleistungen'));
@@ -105,6 +106,7 @@ function Router() {
         <Route path="/admin/activity" component={ActivityLog} />
         <Route path="/goennermitglieder" component={Goennermitglieder} />
         <Route path="/attendance" component={Attendance} />
+        <Route path="/inventar" component={Inventory} />
         <Route path="/attendance/statistics" component={AttendanceStatistics} />
         <Route path="/profile" component={Profile} />
         <Route path="/dienstleistungen" component={Dienstleistungen} />

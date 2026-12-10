@@ -18,6 +18,7 @@
  */
 
 import { Router, Request, Response, NextFunction } from 'express';
+import { TRPCError } from '@trpc/server';
 import multer from 'multer';
 import sharp from 'sharp';
 import { nanoid } from 'nanoid';
@@ -26,8 +27,16 @@ import { parse as parseCookieHeader } from 'cookie';
 import { jwtVerify } from 'jose';
 import { COOKIE_NAME } from '../shared/const';
 import { ENV, getJwtSecretBytes } from './_core/env';
-import { storagePut } from './storage';
+import { hasPermission } from './permissions';
+import { getInventoryPhotoKey, replaceInventoryPhoto } from './inventory_db';
 import {
+  storageDeletePrivate,
+  storagePut,
+  storagePutPrivate,
+  storageReadPrivate,
+} from './storage';
+import {
+  createActivityLog,
   getUserByOpenId,
   getSlideshowSettings,
   getSlideshowStats,
@@ -54,6 +63,8 @@ async function requireAuthExpress(
   req: Request,
   res: Response,
   next: NextFunction,
+  allowed: (role: AuthedUser['role']) => boolean | Promise<boolean> = role =>
+    EDITOR_ROLES.has(role),
 ): Promise<void> {
   try {
     const cookieHeader = req.headers.cookie;
@@ -82,7 +93,7 @@ async function requireAuthExpress(
       res.status(401).json({ error: 'User not found' });
       return;
     }
-    if (!EDITOR_ROLES.has(user.role)) {
+    if (!(await allowed(user.role))) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -93,6 +104,16 @@ async function requireAuthExpress(
     console.warn('[Upload] Auth failed:', String(err));
     res.status(401).json({ error: 'Authentication failed' });
   }
+}
+
+function requireInventoryAccess(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  return requireAuthExpress(req, res, next, role =>
+    hasPermission(role, 'manage_inventory'),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -478,5 +499,149 @@ router.post(
 );
 
 router.use(multerErrorMiddleware);
+
+const inventoryPhotoRoute = '/inventory/:itemId/photo';
+const inventoryPhotoMaxBytes = 192 * 1024;
+const inventoryPhotoMaxPixels = 52_000_000;
+const maxConcurrentInventoryUploads = 2;
+let activeInventoryUploads = 0;
+
+const parseInventoryUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 12 * 1024 * 1024, files: 1, fields: 0 },
+}).single('file');
+
+function parseInventoryInteger(value: unknown) {
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return null;
+  const id = Number(value);
+  return id <= 2_147_483_647 ? id : null;
+}
+
+router.get(inventoryPhotoRoute, requireInventoryAccess, async (req, res) => {
+  const id = parseInventoryInteger(req.params.itemId);
+  res.set('Cache-Control', 'private, no-store');
+  if (id === null) return res.sendStatus(404);
+
+  const key = await getInventoryPhotoKey(id);
+  const image = key && (await storageReadPrivate(key));
+  if (!image) return res.sendStatus(404);
+
+  return res.type('image/webp').send(image);
+});
+
+async function storeInventoryPhoto(
+  req: Request,
+  res: Response,
+  id: number,
+  revision: number,
+  userId: number,
+) {
+  try {
+    await new Promise<void>((resolve, reject) => {
+      parseInventoryUpload(req, res, error =>
+        error ? reject(error) : resolve(),
+      );
+    });
+  } catch (error) {
+    const tooLarge =
+      error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE';
+    return res.status(tooLarge ? 413 : 400).json({
+      error: tooLarge
+        ? 'Das Foto darf höchstens 12 MB gross sein.'
+        : 'Wähle eine einzelne Bilddatei aus.',
+    });
+  }
+
+  const image =
+    req.file && (await sniffImage(req.file.buffer, inventoryPhotoMaxPixels));
+  if (!image)
+    return res
+      .status(400)
+      .json({ error: 'Wähle ein gültiges JPEG-, PNG- oder WebP-Foto.' });
+
+  let compressed: Buffer;
+  try {
+    const source = sharp(image.buffer, {
+      limitInputPixels: inventoryPhotoMaxPixels,
+    }).rotate();
+    compressed = await source
+      .clone()
+      .resize(800, 800, { fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 76 })
+      .toBuffer();
+    if (compressed.length > inventoryPhotoMaxBytes) {
+      compressed = await source
+        .resize(640, 640, { fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 55 })
+        .toBuffer();
+    }
+  } catch {
+    return res
+      .status(400)
+      .json({ error: 'Das Foto konnte nicht gelesen werden.' });
+  }
+  if (compressed.length > inventoryPhotoMaxBytes) {
+    return res.status(400).json({
+      error: 'Das Foto konnte nicht ausreichend verkleinert werden.',
+    });
+  }
+
+  const photoKey = `inventory/${nanoid()}.webp`;
+  const photoUrl = `/api/upload/inventory/${id}/photo`;
+  try {
+    await storagePutPrivate(photoKey, compressed);
+    const previous = await replaceInventoryPhoto(id, revision, {
+      photoKey,
+      photoUrl,
+    });
+    if (previous) await storageDeletePrivate(previous);
+  } catch (error) {
+    await storageDeletePrivate(photoKey);
+    if (error instanceof TRPCError && error.code === 'NOT_FOUND') {
+      return res.status(404).json({ error: error.message });
+    }
+    if (error instanceof TRPCError && error.code === 'CONFLICT') {
+      return res.status(409).json({ error: error.message });
+    }
+    console.error('[Upload] Inventory photo failed:', error);
+    return res
+      .status(500)
+      .json({ error: 'Das Foto konnte nicht gespeichert werden.' });
+  }
+
+  await createActivityLog({
+    userId,
+    action: 'inventory_save_photo',
+    details: String(id),
+  });
+  return res.json({ photoUrl });
+}
+
+router.post(inventoryPhotoRoute, requireInventoryAccess, async (req, res) => {
+  if (req.destroyed || res.destroyed) return;
+  const id = parseInventoryInteger(req.params.itemId);
+  const user = (req as AuthedRequest).authUser;
+  if (id === null || !user)
+    return res.status(404).json({ error: 'Gegenstand nicht gefunden.' });
+
+  const revision = parseInventoryInteger(req.query.revision);
+  if (revision === null) {
+    return res.status(400).json({ error: 'Öffne den Gegenstand erneut.' });
+  }
+
+  if (activeInventoryUploads >= maxConcurrentInventoryUploads) {
+    return res.set('Retry-After', '2').status(429).json({
+      error: 'Gerade werden mehrere Fotos gespeichert. Versuche es erneut.',
+    });
+  }
+
+  // Hold the slot during multipart parsing, image processing and storage.
+  activeInventoryUploads++;
+  try {
+    return await storeInventoryPhoto(req, res, id, revision, user.id);
+  } finally {
+    activeInventoryUploads--;
+  }
+});
 
 export { router as uploadRouter };

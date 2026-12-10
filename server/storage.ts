@@ -23,6 +23,54 @@ function buildPublicUrl(publicUrl: string, key: string): string {
   return `${publicUrl.replace(/\/+$/, '')}/${key}`;
 }
 
+function privateFilePath(key: string): string {
+  const publicDir = path.resolve(getConfig().uploadDir);
+  const privateDir = path.resolve(
+    process.env.INVENTORY_PHOTO_DIR || `${publicDir}-private`,
+  );
+  const relative = path.relative(publicDir, privateDir);
+  if (
+    !relative ||
+    (!path.isAbsolute(relative) &&
+      relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`))
+  ) {
+    throw new Error('INVENTORY_PHOTO_DIR must be outside UPLOAD_DIR');
+  }
+  if (!/^inventory\/[\w-]+\.webp$/.test(key)) {
+    throw new Error('Invalid inventory photo key');
+  }
+  return path.join(privateDir, key);
+}
+
+export async function storagePutPrivate(
+  key: string,
+  data: Buffer,
+): Promise<void> {
+  const filePath = privateFilePath(key);
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.writeFile(filePath, data);
+}
+
+export async function storageReadPrivate(key: string): Promise<Buffer | null> {
+  try {
+    return await fs.readFile(privateFilePath(key));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+export async function storageDeletePrivate(key: string): Promise<void> {
+  try {
+    await fs.unlink(privateFilePath(key));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.error('[Storage] Failed to delete inventory photo:', error);
+    }
+  }
+}
+
 // B-P2-02 / F-BE-020: fs.promises (async) variants so request handlers don't
 // block the event loop on disk I/O. mkdir({recursive: true}) is idempotent so
 // we no longer need an existsSync probe before it. unlink is wrapped in a

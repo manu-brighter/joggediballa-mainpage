@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   int,
   mysqlEnum,
@@ -11,8 +12,10 @@ import {
   uniqueIndex,
   date,
   index,
+  check,
   type AnyMySqlColumn,
 } from 'drizzle-orm/mysql-core';
+import { INVENTORY_CONDITIONS } from '../shared/inventory';
 
 /**
  * Core user table backing auth flow.
@@ -890,3 +893,138 @@ export const kasseOrderItemOptions = mysqlTable(
 export type KasseOrderItemOption = typeof kasseOrderItemOptions.$inferSelect;
 export type InsertKasseOrderItemOption =
   typeof kasseOrderItemOptions.$inferInsert;
+
+// ============================================
+// VEREINSINVENTAR
+// ============================================
+
+export const inventoryLocations = mysqlTable('inventory_locations', {
+  id: int('id').autoincrement().primaryKey(),
+  name: varchar('name', { length: 120 }).notNull(),
+  notes: text('notes'),
+  isActive: boolean('isActive').default(true).notNull(),
+  createdAt: timestamp('createdAt').defaultNow().notNull(),
+  updatedAt: timestamp('updatedAt').defaultNow().onUpdateNow().notNull(),
+});
+
+export const inventoryCategories = mysqlTable('inventory_categories', {
+  id: int('id').autoincrement().primaryKey(),
+  name: varchar('name', { length: 120 }).notNull(),
+  isActive: boolean('isActive').default(true).notNull(),
+  createdAt: timestamp('createdAt').defaultNow().notNull(),
+  updatedAt: timestamp('updatedAt').defaultNow().onUpdateNow().notNull(),
+});
+
+export const inventoryItems = mysqlTable('inventory_items', {
+  id: int('id').autoincrement().primaryKey(),
+  name: varchar('name', { length: 120 }).notNull(),
+  notes: text('notes'),
+  condition: mysqlEnum('condition', INVENTORY_CONDITIONS),
+  photoUrl: text('photoUrl'),
+  photoKey: text('photoKey'),
+  revision: int('revision').default(1).notNull(),
+  isActive: boolean('isActive').default(true).notNull(),
+  createdAt: timestamp('createdAt').defaultNow().notNull(),
+  updatedAt: timestamp('updatedAt').defaultNow().onUpdateNow().notNull(),
+});
+
+export const inventoryItemCategories = mysqlTable(
+  'inventory_item_categories',
+  {
+    id: int('id').autoincrement().primaryKey(),
+    itemId: int('itemId')
+      .notNull()
+      .references(() => inventoryItems.id),
+    categoryId: int('categoryId')
+      .notNull()
+      .references(() => inventoryCategories.id),
+  },
+  table => ({
+    itemCategoryUnique: uniqueIndex('inventory_items_category_unique').on(
+      table.itemId,
+      table.categoryId,
+    ),
+    categoryIdx: index('idx_inventory_item_categories_category').on(
+      table.categoryId,
+    ),
+  }),
+);
+
+export const inventoryStocks = mysqlTable(
+  'inventory_stocks',
+  {
+    id: int('id').autoincrement().primaryKey(),
+    itemId: int('itemId')
+      .notNull()
+      .references(() => inventoryItems.id),
+    locationId: int('locationId')
+      .notNull()
+      .references(() => inventoryLocations.id),
+    // Gesamtbestand am Ort inklusive aktuell ausgeliehener Stücke.
+    quantity: int('quantity').notNull(),
+  },
+  table => ({
+    itemLocationUnique: uniqueIndex('inventory_stock_item_location_unique').on(
+      table.itemId,
+      table.locationId,
+    ),
+    locationIdx: index('idx_inventory_stocks_location').on(table.locationId),
+    quantityCheck: check('inventory_stock_quantity_check', sql`quantity > 0`),
+  }),
+);
+
+export const inventoryLoans = mysqlTable(
+  'inventory_loans',
+  {
+    id: int('id').autoincrement().primaryKey(),
+    locationId: int('locationId')
+      .notNull()
+      .references(() => inventoryLocations.id),
+    borrowerId: int('borrowerId').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    // Der Name bleibt auch nach einer Kontolöschung in der Ausleihe erhalten.
+    borrowerName: varchar('borrowerName', { length: 255 }).notNull(),
+    requestId: varchar('requestId', { length: 36 }).notNull(),
+    createdAt: timestamp('createdAt').defaultNow().notNull(),
+    returnedAt: timestamp('returnedAt'),
+    returnedBy: int('returnedBy').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+  },
+  table => ({
+    requestUnique: uniqueIndex('inventory_loans_request_unique').on(
+      table.requestId,
+    ),
+    locationReturnedIdx: index('idx_inventory_loans_location_returned').on(
+      table.locationId,
+      table.returnedAt,
+    ),
+    returnedIdx: index('idx_inventory_loans_returned').on(table.returnedAt),
+  }),
+);
+
+export const inventoryLoanItems = mysqlTable(
+  'inventory_loan_items',
+  {
+    id: int('id').autoincrement().primaryKey(),
+    loanId: int('loanId')
+      .notNull()
+      .references(() => inventoryLoans.id),
+    itemId: int('itemId')
+      .notNull()
+      .references(() => inventoryItems.id),
+    quantity: int('quantity').notNull(),
+  },
+  table => ({
+    loanItemUnique: uniqueIndex('inventory_loan_items_loan_item_unique').on(
+      table.loanId,
+      table.itemId,
+    ),
+    itemIdx: index('idx_inventory_loan_items_item').on(table.itemId),
+    quantityCheck: check(
+      'inventory_loan_items_quantity_check',
+      sql`quantity > 0`,
+    ),
+  }),
+);
