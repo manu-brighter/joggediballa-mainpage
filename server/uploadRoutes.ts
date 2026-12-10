@@ -618,6 +618,7 @@ async function storeInventoryPhoto(
 }
 
 router.post(inventoryPhotoRoute, requireInventoryAccess, async (req, res) => {
+  if (req.destroyed || res.destroyed) return;
   const id = parseInventoryInteger(req.params.itemId);
   const user = (req as AuthedRequest).authUser;
   if (id === null || !user)

@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import type { Server } from 'node:http';
+import { request, type Server } from 'node:http';
 import { TRPCError } from '@trpc/server';
 import express from 'express';
 import { SignJWT } from 'jose';
@@ -161,6 +161,44 @@ describe('inventory photo routes', () => {
     const [attemptedKey] = vi.mocked(storagePutPrivate).mock.calls[0];
     expect(storageDeletePrivate).toHaveBeenCalledExactlyOnceWith(attemptedKey);
     expect(storageDeletePrivate).not.toHaveBeenCalledWith(existingKey);
+  });
+
+  it('does not reserve slots for clients that disconnect during authorization', async () => {
+    grantInventory();
+    const editor = { id: 1, role: 'editor' } as User;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const lookedUp = Promise.withResolvers<void>();
+      const finishLookup = Promise.withResolvers<User>();
+      const disconnected = Promise.withResolvers<void>();
+      vi.mocked(getUserByOpenId).mockImplementationOnce(async () => {
+        lookedUp.resolve();
+        return finishLookup.promise;
+      });
+      server.prependOnceListener('request', (_req, res) => {
+        res.once('close', disconnected.resolve);
+      });
+      const client = request(photoUrl + '?revision=2', {
+        method: 'POST',
+        headers: {
+          cookie,
+          'Content-Type': 'multipart/form-data; boundary=inventory-test',
+          'Content-Length': '100000',
+        },
+      });
+      client.on('error', () => undefined);
+      client.write('--inventory-test\r\n');
+      try {
+        await lookedUp.promise;
+        client.destroy();
+        await disconnected.promise;
+      } finally {
+        client.destroy();
+        finishLookup.resolve(editor);
+      }
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+
+    expect((await photoRequest('POST', true)).status).toBe(200);
   });
 
   it('limits concurrent uploads and frees their slots after completion', async () => {
