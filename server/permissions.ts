@@ -15,6 +15,7 @@ export const PERMISSION_KEYS = [
   'reset_shotcounter',
   'edit_team',
   'manage_attendance',
+  'manage_inventory',
   'manage_slideshow',
   'manage_kasse',
 ] as const;

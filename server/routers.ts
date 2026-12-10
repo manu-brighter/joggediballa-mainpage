@@ -2,6 +2,7 @@ import { COOKIE_NAME } from '@shared/const';
 import { getSessionCookieOptions } from './_core/cookies';
 import { systemRouter } from './_core/systemRouter';
 import { attendanceRouter } from './attendance_router';
+import { inventoryRouter } from './inventory_router';
 import { kasseRouter } from './kasse_router';
 import { publicProcedure, protectedProcedure, router } from './_core/trpc';
 import { TRPCError } from '@trpc/server';
@@ -86,6 +87,7 @@ const requirePermission = (permissionKey: string) => {
 export const appRouter = router({
   system: systemRouter,
   attendance: attendanceRouter,
+  inventory: inventoryRouter,
   kasse: kasseRouter,
 
   // ============================================

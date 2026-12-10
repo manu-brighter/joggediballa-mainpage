@@ -26,8 +26,16 @@ import { parse as parseCookieHeader } from 'cookie';
 import { jwtVerify } from 'jose';
 import { COOKIE_NAME } from '../shared/const';
 import { ENV, getJwtSecretBytes } from './_core/env';
-import { storagePut } from './storage';
+import { hasPermission } from './permissions';
+import { getInventoryPhotoKey, replaceInventoryPhoto } from './inventory_db';
 import {
+  storageDeletePrivate,
+  storagePut,
+  storagePutPrivate,
+  storageReadPrivate,
+} from './storage';
+import {
+  createActivityLog,
   getUserByOpenId,
   getSlideshowSettings,
   getSlideshowStats,
@@ -54,6 +62,8 @@ async function requireAuthExpress(
   req: Request,
   res: Response,
   next: NextFunction,
+  allowed: (role: AuthedUser['role']) => boolean | Promise<boolean> = role =>
+    EDITOR_ROLES.has(role),
 ): Promise<void> {
   try {
     const cookieHeader = req.headers.cookie;
@@ -82,7 +92,7 @@ async function requireAuthExpress(
       res.status(401).json({ error: 'User not found' });
       return;
     }
-    if (!EDITOR_ROLES.has(user.role)) {
+    if (!(await allowed(user.role))) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
@@ -93,6 +103,16 @@ async function requireAuthExpress(
     console.warn('[Upload] Auth failed:', String(err));
     res.status(401).json({ error: 'Authentication failed' });
   }
+}
+
+function requireInventoryAccess(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  return requireAuthExpress(req, res, next, role =>
+    hasPermission(role, 'manage_inventory'),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -478,5 +498,125 @@ router.post(
 );
 
 router.use(multerErrorMiddleware);
+
+const inventoryPhotoRoute = '/inventory/:itemId/photo';
+const inventoryPhotoMaxBytes = 192 * 1024;
+const inventoryPhotoMaxPixels = 52_000_000;
+const inventoryUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 12 * 1024 * 1024, files: 1, fields: 0 },
+});
+
+function parseInventoryItemId(req: Request) {
+  const value = req.params.itemId;
+  const id = Number(value);
+  return typeof value === 'string' &&
+    /^[1-9]\d*$/.test(value) &&
+    id <= 2_147_483_647
+    ? id
+    : null;
+}
+
+router.get(inventoryPhotoRoute, requireInventoryAccess, async (req, res) => {
+  const id = parseInventoryItemId(req);
+  res.set('Cache-Control', 'private, no-store');
+  if (id === null) return res.sendStatus(404);
+
+  const key = await getInventoryPhotoKey(id);
+  const image = key && (await storageReadPrivate(key));
+  if (!image) return res.sendStatus(404);
+  return res.type('image/webp').send(image);
+});
+
+router.post(
+  inventoryPhotoRoute,
+  requireInventoryAccess,
+  (req, res, next) => {
+    inventoryUpload.single('file')(req, res, error => {
+      if (error) {
+        const tooLarge =
+          error instanceof multer.MulterError &&
+          error.code === 'LIMIT_FILE_SIZE';
+        res.status(tooLarge ? 413 : 400).json({
+          error: tooLarge
+            ? 'Das Foto darf höchstens 12 MB gross sein.'
+            : 'Wähle eine einzelne Bilddatei aus.',
+        });
+        return;
+      }
+      next();
+    });
+  },
+  async (req, res) => {
+    const id = parseInventoryItemId(req);
+    const user = (req as AuthedRequest).authUser;
+    if (id === null || !user)
+      return res.status(404).json({ error: 'Gegenstand nicht gefunden.' });
+
+    const image =
+      req.file && (await sniffImage(req.file.buffer, inventoryPhotoMaxPixels));
+    if (!image)
+      return res
+        .status(400)
+        .json({ error: 'Wähle ein gültiges JPEG-, PNG- oder WebP-Foto.' });
+
+    let compressed: Buffer;
+    try {
+      const source = sharp(image.buffer, {
+        limitInputPixels: inventoryPhotoMaxPixels,
+      }).rotate();
+      compressed = await source
+        .clone()
+        .resize(800, 800, { fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 76 })
+        .toBuffer();
+      if (compressed.length > inventoryPhotoMaxBytes) {
+        compressed = await source
+          .resize(640, 640, { fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 55 })
+          .toBuffer();
+      }
+    } catch {
+      return res
+        .status(400)
+        .json({ error: 'Das Foto konnte nicht gelesen werden.' });
+    }
+    if (compressed.length > inventoryPhotoMaxBytes) {
+      return res
+        .status(400)
+        .json({
+          error: 'Das Foto konnte nicht ausreichend verkleinert werden.',
+        });
+    }
+
+    const photoKey = `inventory/${nanoid()}.webp`;
+    const photoUrl = `/api/upload/inventory/${id}/photo`;
+    try {
+      await storagePutPrivate(photoKey, compressed);
+      const previous = await replaceInventoryPhoto(id, { photoKey, photoUrl });
+      if (previous) await storageDeletePrivate(previous);
+    } catch (error) {
+      await storageDeletePrivate(photoKey);
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'NOT_FOUND'
+      ) {
+        return res.status(404).json({ error: 'Gegenstand nicht gefunden.' });
+      }
+      console.error('[Upload] Inventory photo failed:', error);
+      return res
+        .status(500)
+        .json({ error: 'Das Foto konnte nicht gespeichert werden.' });
+    }
+
+    await createActivityLog({
+      userId: user.id,
+      action: 'inventory_save_photo',
+      details: String(id),
+    });
+    return res.json({ photoUrl });
+  },
+);
 
 export { router as uploadRouter };

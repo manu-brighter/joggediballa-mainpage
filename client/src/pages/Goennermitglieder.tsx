@@ -1,15 +1,15 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { trpc } from '@/lib/trpc';
 import { useAuth } from '@/_core/hooks/useAuth';
 import { usePermission } from '@/hooks/usePermissions';
-import { Button } from '@/components/ui/button';
+import { SignInRequired } from '@/components/AccessState';
+import { SearchField } from '@/components/SearchField';
 import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-} from '@/components/ui/card';
+  normalizeSearchValue,
+  SearchHighlight,
+} from '@/components/SearchHighlight';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -59,11 +59,9 @@ import {
   Copy,
   Check,
   Search,
-  X,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '@/lib/utils';
-import { getLoginUrl } from '@/const';
 
 const MotionDiv = motion.div;
 
@@ -127,45 +125,6 @@ function getMemberStatus(member: Member): 'active' | 'expiring' | 'expired' {
   if (days < 0) return 'expired';
   if (days <= 30) return 'expiring';
   return 'active';
-}
-
-function normalizeSearchValue(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLocaleLowerCase('de-CH');
-}
-
-function HighlightedName({
-  name,
-  query,
-  highlightClassName,
-}: {
-  name: string;
-  query: string;
-  highlightClassName: string;
-}) {
-  const normalizedQuery = normalizeSearchValue(query.trim());
-
-  if (!normalizedQuery) return name;
-
-  const matchIndex = normalizeSearchValue(name).indexOf(normalizedQuery);
-  if (matchIndex === -1) return name;
-
-  return (
-    <>
-      {name.slice(0, matchIndex)}
-      <mark
-        className={cn(
-          'rounded-sm px-0.5 text-inherit ring-1',
-          highlightClassName,
-        )}
-      >
-        {name.slice(matchIndex, matchIndex + normalizedQuery.length)}
-      </mark>
-      {name.slice(matchIndex + normalizedQuery.length)}
-    </>
-  );
 }
 
 // MemberCard component defined outside to prevent re-renders
@@ -235,8 +194,8 @@ const MemberCard = React.memo(
                     'text-primary',
                 )}
               >
-                <HighlightedName
-                  name={`${member.firstName} ${member.lastName}`}
+                <SearchHighlight
+                  text={`${member.firstName} ${member.lastName}`}
                   query={searchQuery}
                   highlightClassName={highlightClassName}
                 />
@@ -377,8 +336,6 @@ export default function Goennermitglieder() {
   const [sortBy, setSortBy] = useState<SortOption>('endDate');
   const [filterYear, setFilterYear] = useState<number | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchOpen, setSearchOpen] = useState(false);
-  const searchTriggerRef = useRef<HTMLButtonElement>(null);
 
   // Form state
   const [formData, setFormData] = useState({
@@ -595,12 +552,6 @@ export default function Goennermitglieder() {
     visiblePendingMembers.length +
     visibleExpiredMembers.length;
 
-  const closeSearch = () => {
-    setSearchQuery('');
-    setSearchOpen(false);
-    requestAnimationFrame(() => searchTriggerRef.current?.focus());
-  };
-
   // Calculate total contribution amount from active members only
   const totalActiveContributions = useMemo(() => {
     return activeMembers.reduce(
@@ -702,22 +653,8 @@ export default function Goennermitglieder() {
   // Not authenticated
   if (!isAuthenticated) {
     return (
-      <div className="container py-12">
-        <Card className="max-w-md mx-auto">
-          <CardHeader className="text-center">
-            <Users className="h-16 w-16 text-muted-foreground mx-auto mb-4" />
-            <CardTitle>Anmeldung erforderlich</CardTitle>
-            <CardDescription>
-              Du musst angemeldet sein, um die Gönnermitgliederverwaltung zu
-              nutzen.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="text-center">
-            <Button asChild className="btn-animate">
-              <a href={getLoginUrl()}>Jetzt anmelden</a>
-            </Button>
-          </CardContent>
-        </Card>
+      <div className="container">
+        <SignInRequired description="Melde dich an, um die Gönnermitglieder zu sehen." />
       </div>
     );
   }
@@ -725,7 +662,7 @@ export default function Goennermitglieder() {
   return (
     <div className="container py-8 md:py-12 space-y-8">
       {/* Header */}
-      <div className="flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-4">
+      <div className="flex flex-col gap-5">
         <MotionDiv
           initial={{ opacity: 0, y: -20 }}
           animate={{ opacity: 1, y: 0 }}
@@ -739,61 +676,16 @@ export default function Goennermitglieder() {
           </p>
         </MotionDiv>
 
-        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-end gap-3">
+        <div className="flex flex-col items-stretch justify-between gap-3 lg:flex-row lg:items-center">
           {/* Search, filter and sort controls */}
-          <div className="flex flex-wrap sm:flex-nowrap justify-end gap-2">
-            <div
-              className={cn(
-                'relative h-10 shrink-0',
-                searchOpen ? 'w-full sm:w-10' : 'w-10',
-              )}
-            >
-              {searchOpen ? (
-                <div className="relative h-10 w-full sm:absolute sm:right-0 sm:top-0 sm:z-20 sm:w-56">
-                  <Label htmlFor="member-search" className="sr-only">
-                    Mitglieder suchen
-                  </Label>
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    id="member-search"
-                    type="search"
-                    value={searchQuery}
-                    onChange={event => setSearchQuery(event.target.value)}
-                    onKeyDown={event => {
-                      if (event.key === 'Escape') {
-                        event.preventDefault();
-                        closeSearch();
-                      }
-                    }}
-                    placeholder="Name"
-                    autoComplete="off"
-                    autoFocus
-                    className="h-10 bg-background pl-9 pr-9 [&::-webkit-search-cancel-button]:hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={closeSearch}
-                    aria-label="Suche schliessen"
-                    className="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              ) : (
-                <Button
-                  ref={searchTriggerRef}
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  className="h-10 w-10 shrink-0"
-                  onClick={() => setSearchOpen(true)}
-                  aria-label="Mitglieder suchen"
-                  title="Mitglieder suchen"
-                >
-                  <Search className="h-4 w-4" />
-                </Button>
-              )}
-            </div>
+          <div className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-[minmax(11rem,1fr)_auto_auto] lg:max-w-xl lg:flex-1">
+            <SearchField
+              id="member-search"
+              label="Mitglieder suchen"
+              value={searchQuery}
+              onChange={setSearchQuery}
+              className="col-span-2 sm:col-span-1"
+            />
 
             <p
               role="status"
@@ -811,7 +703,10 @@ export default function Goennermitglieder() {
                 setFilterYear(value === 'all' ? 'all' : parseInt(value, 10))
               }
             >
-              <SelectTrigger className="h-10 min-w-[140px] flex-1 sm:w-auto sm:flex-none">
+              <SelectTrigger
+                className="w-full data-[size=default]:h-10"
+                aria-label="Mitgliedsjahr filtern"
+              >
                 <Calendar className="h-4 w-4 mr-2 flex-shrink-0" />
                 <SelectValue placeholder="Jahr" />
               </SelectTrigger>
@@ -830,7 +725,10 @@ export default function Goennermitglieder() {
               value={sortBy}
               onValueChange={value => setSortBy(value as SortOption)}
             >
-              <SelectTrigger className="h-10 min-w-[140px] flex-1 sm:w-auto sm:flex-none">
+              <SelectTrigger
+                className="w-full data-[size=default]:h-10"
+                aria-label="Mitglieder sortieren"
+              >
                 <ArrowUpDown className="h-4 w-4 mr-2 flex-shrink-0" />
                 <SelectValue placeholder="Sortieren" />
               </SelectTrigger>

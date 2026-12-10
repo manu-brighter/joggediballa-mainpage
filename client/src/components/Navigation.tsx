@@ -15,6 +15,7 @@ import {
   Projector,
   Wine,
   Receipt,
+  Package,
 } from 'lucide-react';
 import { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '@/_core/hooks/useAuth';
@@ -172,6 +173,7 @@ export function Navigation() {
 
   const canViewGoennermitglieder = usePermission('manage_goennermitglieder');
   const canViewAttendance = usePermission('manage_attendance');
+  const canManageInventory = usePermission('manage_inventory');
 
   // Die nicht verlinkten Steuerungs-Seiten, bisher nur über das Admin-
   // Dashboard erreichbar. Bewusst kein eigener Sichtbarkeits-Schalter: jede
@@ -282,8 +284,17 @@ export function Navigation() {
             )}
 
             {/* Divider and Admin Links - only visible with permission */}
-            {(canViewGoennermitglieder || canViewAttendance) && (
-              <div className="h-6 w-px bg-border mx-2" />
+            {(canViewGoennermitglieder ||
+              canViewAttendance ||
+              canManageInventory) && (
+              <div
+                className={cn(
+                  'h-6 w-px bg-border mx-2',
+                  !canViewGoennermitglieder &&
+                    !canViewAttendance &&
+                    'hidden xl:block',
+                )}
+              />
             )}
 
             {/* Gönnermitglieder - only visible with permission */}
@@ -315,6 +326,20 @@ export function Navigation() {
               >
                 <ClipboardList className="h-4 w-4" />
                 Anwesenheit
+              </Link>
+            )}
+            {canManageInventory && (
+              <Link
+                href="/inventar"
+                className={cn(
+                  'hidden xl:flex items-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium transition-colors',
+                  location === '/inventar'
+                    ? 'text-primary bg-primary/10'
+                    : 'text-foreground/70 hover:text-foreground hover:bg-muted',
+                )}
+              >
+                <Package className="h-4 w-4" />
+                Inventar
               </Link>
             )}
           </div>
@@ -458,6 +483,17 @@ export function Navigation() {
                           </Link>
                         </DropdownMenuItem>
                       )}
+                      {canManageInventory && (
+                        <DropdownMenuItem asChild>
+                          <Link
+                            href="/inventar"
+                            className="w-full cursor-pointer flex items-center"
+                          >
+                            <Package className="mr-2 h-4 w-4" />
+                            Inventar
+                          </Link>
+                        </DropdownMenuItem>
+                      )}
                       {hiddenPages.length > 0 && (
                         <DropdownMenuSub>
                           <DropdownMenuSubTrigger className="cursor-pointer">
@@ -579,6 +615,7 @@ export function Navigation() {
               {/* Admin Links - only visible with permission */}
               {(canViewGoennermitglieder ||
                 canViewAttendance ||
+                canManageInventory ||
                 hiddenPages.length > 0) && (
                 <div className="h-px bg-border my-2" />
               )}
@@ -614,6 +651,21 @@ export function Navigation() {
                 >
                   <ClipboardList className="h-4 w-4" />
                   Anwesenheitsliste
+                </Link>
+              )}
+              {canManageInventory && (
+                <Link
+                  href="/inventar"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={cn(
+                    'flex items-center gap-2 px-4 py-3 text-sm font-medium rounded-lg transition-colors',
+                    location === '/inventar'
+                      ? 'text-primary bg-primary/10'
+                      : 'text-foreground/70 hover:text-foreground hover:bg-muted',
+                  )}
+                >
+                  <Package className="h-4 w-4" />
+                  Inventar
                 </Link>
               )}
 

@@ -64,6 +64,7 @@ import {
   Zap,
   Projector,
   Receipt,
+  Package,
   ChevronRight,
 } from 'lucide-react';
 import { motion } from 'framer-motion';
@@ -113,6 +114,12 @@ const PERMISSIONS = [
     key: 'manage_attendance',
     label: 'Anwesenheitsliste verwalten',
     icon: ClipboardList,
+    roles: ['admin', 'maintainer'],
+  },
+  {
+    key: 'manage_inventory',
+    label: 'Inventar verwalten',
+    icon: Package,
     roles: ['admin', 'maintainer'],
   },
   {
